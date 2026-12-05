@@ -3,7 +3,7 @@ import { addPh, getComponent, getEmbed, setCachedFooter } from '../../utilities/
 import keys from '../../utilities/keys.js';
 import Command from '../../structures/Command.js';
 import Pagination from '../../structures/helpers/Pagination.js';
-import PlayerHeadRenderer from '../../structures/render/PlayerHeadRenderer.js';
+import PlayerSkinRenderer from '../../structures/render/PlayerSkinRenderer.js';
 import {
     getLivePlayerNbt,
     getMinecraftData,
@@ -70,7 +70,7 @@ export default class Inventory extends Command {
             logger,
         });
 
-        const body = await PlayerHeadRenderer.getBody(user.username, user.uuid);
+        const body = await PlayerSkinRenderer.getBody(user.username, user.uuid);
         if(body) {
             ctx.imageSmoothingEnabled = true;
             ctx.drawImage(body, 70, 20, 65, 131);
@@ -314,7 +314,7 @@ export default class Inventory extends Command {
                     count: item.count ?? item.Count,
                     max_count: itemStats?.stackSize ?? 64,
                     username: user.username,
-                    avatar: await PlayerHeadRenderer.getAvatarURL(user.username, user.uuid),
+                    avatar: await PlayerSkinRenderer.getAvatarURL(user.username, user.uuid),
                 },
             );
             const isSpecialItem = this.addInfo(itemEmbed, item.components ?? item.tag, itemStats, mcData);

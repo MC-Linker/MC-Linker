@@ -9,7 +9,7 @@ import { getPublicURL } from '../../utilities/http-utils.js';
 import { isFloodgateUUID } from '../../utilities/uuid-utils.js';
 import { trackError } from '../analytics/AnalyticsCollector.js';
 
-const logger = rootLogger.child({ feature: features.structures.render.playerHeadRenderer });
+const logger = rootLogger.child({ feature: features.structures.render.playerSkinRenderer });
 
 /**
  * Adds dashes to an undashed 32-character uuid.
@@ -22,18 +22,19 @@ function addDashes(uuid) {
 }
 
 /**
- * Player head avatars, built only from Mojang data. Static singleton.
+ * Renders players from their skins (head avatars and the 3D body), built only from Mojang data. Static singleton.
  *
  * Lookup: {@link getAvatarURL} reads the skin texture hash from the player's `sessionserver.mojang.com` profile (by uuid
  * when known, otherwise username → uuid via `api.mojang.com`), or from the GeyserMC API for Bedrock players, and returns
  * `<PUBLIC_URL>/avatar/<hash>.png`, served by `api/routes/Avatar.js`. Lookups are cached per player and paused while
  * Mojang rate limits the bot.
  *
- * Rendering: {@link getHead} draws the face + hat overlay from the skin texture. Skins are fetched from `textures.minecraft.net` by texture hash (the last path segment of the skin url in a
+ * Rendering: {@link getHead} draws the face + hat overlay from the skin texture, {@link getBody} the angled 3D body.
+ * Skins are fetched from `textures.minecraft.net` by texture hash (the last path segment of the skin url in a
  * player's session profile), so a hash fully identifies an image and rendered heads can be cached indefinitely.
  * The Steve fallback is cropped from the default skin inside the official client assets ({@link AssetsManager}).
  */
-export default class PlayerHeadRenderer {
+export default class PlayerSkinRenderer {
 
     /** Mojang's skin texture host. Only this host is ever fetched, so callers can't make the bot request arbitrary urls. */
     static TEXTURE_BASE_URL = 'https://textures.minecraft.net/texture/';
@@ -351,7 +352,7 @@ export default class PlayerHeadRenderer {
             return head;
         }
         catch(err) {
-            trackError('unhandled', 'playerHeadRenderer', null, null, err, `Could not render player head ${id}`, logger);
+            trackError('unhandled', 'playerSkinRenderer', null, null, err, `Could not render player head ${id}`, logger);
             return null;
         }
     }
@@ -434,13 +435,13 @@ export default class PlayerHeadRenderer {
             if(hash) return await this.renderBody(await this.fetchSkin(hash), slim);
         }
         catch(err) {
-            trackError('unhandled', 'playerHeadRenderer', null, null, err, `Could not render player body ${hash}, falling back to Steve`, logger);
+            trackError('unhandled', 'playerSkinRenderer', null, null, err, `Could not render player body ${hash}, falling back to Steve`, logger);
         }
         try {
             return await this.renderBody(await this.loadSteveSkin(), false);
         }
         catch(err) {
-            trackError('unhandled', 'playerHeadRenderer', null, null, err, 'Could not render Steve body', logger);
+            trackError('unhandled', 'playerSkinRenderer', null, null, err, 'Could not render Steve body', logger);
             return null;
         }
     }
