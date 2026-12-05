@@ -205,6 +205,8 @@ export default class PlayerHeadRenderer {
                 if(!id) return this.lookupSucceeded(notFound);
             }
 
+            // Another lookup may have been rate limited while this one resolved the name
+            if(Date.now() < this.mojangBackoffUntil) return { hash: null, slim: false, definitive: false };
             const sessionRes = await fetch(`https://sessionserver.mojang.com/session/minecraft/profile/${id}`, { signal: signal() });
             if(sessionRes.status === 404 || sessionRes.status === 204) return this.lookupSucceeded(notFound);
             if(!sessionRes.ok) return this.lookupFailed(sessionRes);
@@ -372,6 +374,9 @@ export default class PlayerHeadRenderer {
      * @returns {Promise<Buffer>}
      */
     static async loadSteveSkin() {
+        // Read an already extracted skin directly, so Steve doesn't depend on reaching the version manifest
+        const extracted = path.join(AssetsManager.ASSETS_ROOT, MinecraftDataVersion, this.STEVE_SKIN_PATH);
+        if(await fs.pathExists(extracted)) return await fs.readFile(extracted);
         const assetsDir = await AssetsManager.getAssets(MinecraftDataVersion);
         return await fs.readFile(path.join(assetsDir, this.STEVE_SKIN_PATH));
     }
