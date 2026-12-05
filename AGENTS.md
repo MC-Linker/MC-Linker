@@ -106,7 +106,7 @@ MC-Linker/
 │   │   ├── Protocol.js      # Base class + ProtocolError codes
 │   │   ├── ServerFiles.js   # Server-bound access to every minecraft file the bot downloads
 │   │   └── WebSocketProtocol.js  # Socket.io communication (primary)
-│   ├── render/              # Version-aware Minecraft asset download, item rendering and container compositing
+│   ├── render/              # Version-aware Minecraft asset download, item rendering, container compositing and player heads
 │   ├── ftp/                 # FTP/SFTP client implementations
 │   └── helpers/             # UI helpers (Pagination, Wizard, DefaultButton)
 │
@@ -431,6 +431,20 @@ server for the same player, which offline mode servers hit every time (their uui
 **Cross-Shard Sync:** Connections are cached per-shard. Edits broadcast via `client.broadcastEval()`. Socket objects are
 not serializable and must be excluded from broadcasts.
 
+### Player Avatars
+
+Player skins come **only from Mojang's skin host** (`textures.minecraft.net`) — never add third-party skin/avatar
+render services (crafatar, minotar, mc-heads, skinrender, …). `PlayerHeadRenderer` (`structures/render/`) owns this:
+- `getAvatarURL(username, uuid?)` returns `<PUBLIC_URL>/avatar/<hash>.png`, served by the `Avatar` REST route
+  (`getHead()` composites face + hat). Pass the uuid whenever it's known: an online-mode uuid goes straight to
+  `sessionserver.mojang.com`, a Floodgate (Bedrock) uuid is looked up by xuid on the GeyserMC API (which returns the
+  skin Geyser uploaded to Mojang), and without a uuid (or with an offline-mode uuid) the name is resolved via
+  `api.mojang.com` first.
+- `getBody(username, uuid?)` renders the angled 3D body (both skin layers, slim arms, legacy skins) used by `/inventory`.
+- Unknown players, default skins and failed lookups fall back to Steve (from the client assets). Lookups are cached
+  per player (1 h, 5 min after a failure), paused while Mojang rate limits the bot, and keep the last known skin on a
+  failed refresh.
+
 ## File Operations
 
 **Creating files:** Whenever you create a new file, immediately `git add` it so it is tracked. Never leave newly created
@@ -738,7 +752,7 @@ DATABASE_URL=mongodb://localhost:27017/mc-linker
 # API / Web Server
 BOT_PORT=3000                   # Port for the bot's API server
 COOKIE_SECRET=                  # For secure cookies
-LINKED_ROLES_REDIRECT_URI=      # http://your_ip/linked-role/callback
+PUBLIC_URL=                     # Public base url of the API server, e.g. http://your_ip. Player avatar urls point at <PUBLIC_URL>/avatar/<hash>.png and the linked roles redirect uri is <PUBLIC_URL>/linked-role/callback
 IO_USERNAME=                    # socket.io admin dashboard login
 IO_PASSWORD=
 IO_ADMIN_UI=false               # false = off (default), true = socket.io admin dashboard, debug = dashboard with every event
