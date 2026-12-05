@@ -32,6 +32,14 @@ export function getMinecraftData(version) {
         throw new Error(`minecraft-data does not support version ${version}`);
     }
 
+    // minecraft-data lists every damageable item of 1.20.5 and 1.20.6 with a max durability of 1; take 1.21's values
+    if(data.version.minecraftVersion === '1.20.5' || data.version.minecraftVersion === '1.20.6') {
+        const fixed = MinecraftData('1.21.1');
+        for(const item of data.itemsArray) {
+            if(item.maxDurability === 1 && fixed.itemsByName[item.name]?.maxDurability) item.maxDurability = fixed.itemsByName[item.name].maxDurability;
+        }
+    }
+
     mcDataCache.set(version, data);
     return data;
 }
