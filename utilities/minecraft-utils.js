@@ -28,6 +28,13 @@ export function getMinecraftData(version) {
     // MinecraftData() returns null (doesn't throw) for an unresolvable version, e.g. snapshots/build ids.
     const data = MinecraftData(version);
     if(!data) {
+        // A release newer than minecraft-data knows (e.g. 26.2) is closest to the newest one it does know
+        const fallback = getClosestMinecraftDataVersion(version);
+        if(fallback && fallback !== version) {
+            const closest = getMinecraftData(fallback);
+            mcDataCache.set(version, closest);
+            return closest;
+        }
         if(version !== MinecraftDataVersion) return getMinecraftData(MinecraftDataVersion);
         throw new Error(`minecraft-data does not support version ${version}`);
     }
@@ -42,6 +49,19 @@ export function getMinecraftData(version) {
 
     mcDataCache.set(version, data);
     return data;
+}
+
+/**
+ * Finds the newest release minecraft-data supports that isn't newer than the given version.
+ * @param {string} version - A Minecraft release version (e.g. "26.2").
+ * @returns {?string} The closest supported release, or null for versions that aren't plain releases or predate all supported ones.
+ */
+function getClosestMinecraftDataVersion(version) {
+    if(!/^\d+(\.\d+){1,2}$/.test(version)) return null;
+    return MinecraftData.supportedVersions.pc
+        .filter(supported => /^\d+(\.\d+){1,2}$/.test(supported) && compareMinecraftVersions(supported, version) <= 0)
+        .sort(compareMinecraftVersions)
+        .at(-1) ?? null;
 }
 
 const mcData = getMinecraftData(MinecraftDataVersion);
