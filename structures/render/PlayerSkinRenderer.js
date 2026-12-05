@@ -372,12 +372,19 @@ export default class PlayerSkinRenderer {
     /**
      * Reads the default Steve skin from the official client assets.
      * @private
-     * @returns {Promise<Buffer>}
+     * @param {boolean} [wait=true] - Whether to wait for the assets to download if they aren't on disk yet. If
+     * `false`, the download is started in the background and `null` is returned.
+     * @returns {Promise<?Buffer>}
      */
-    static async loadSteveSkin() {
+    static async loadSteveSkin(wait = true) {
         // Read an already extracted skin directly, so Steve doesn't depend on reaching the version manifest
-        const extracted = path.join(AssetsManager.ASSETS_ROOT, MinecraftDataVersion, this.STEVE_SKIN_PATH);
+        const extracted = path.join(AssetsManager.versionDir(MinecraftDataVersion), this.STEVE_SKIN_PATH);
         if(await fs.pathExists(extracted)) return await fs.readFile(extracted);
+        if(!wait) {
+            AssetsManager.getAssets(MinecraftDataVersion)
+                .catch(err => logger.debug({ err: err?.message }, 'Could not download the Steve skin assets'));
+            return null;
+        }
         const assetsDir = await AssetsManager.getAssets(MinecraftDataVersion);
         return await fs.readFile(path.join(assetsDir, this.STEVE_SKIN_PATH));
     }
@@ -427,7 +434,8 @@ export default class PlayerSkinRenderer {
      * rendered from their skin, the way `/inventory` shows the player. Falls back to Steve like {@link getAvatarURL}.
      * @param {string} username - The player's username.
      * @param {?string} [uuid] - The player's uuid, if known.
-     * @returns {Promise<?Canvas.Canvas>} The body, or `null` if not even the Steve skin could be loaded.
+     * @returns {Promise<?Canvas.Canvas>} The body, or `null` if not even the Steve skin could be loaded. Doesn't wait
+     * for the Steve assets to download, so a reply never waits on that: the first request gets `null` instead.
      */
     static async getBody(username, uuid = null) {
         const { hash, slim } = await this.getSkinInfo(username, uuid);
@@ -438,7 +446,8 @@ export default class PlayerSkinRenderer {
             trackError('unhandled', 'playerSkinRenderer', null, null, err, `Could not render player body ${hash}, falling back to Steve`, logger);
         }
         try {
-            return await this.renderBody(await this.loadSteveSkin(), false);
+            const steve = await this.loadSteveSkin(false);
+            return steve ? await this.renderBody(steve, false) : null;
         }
         catch(err) {
             trackError('unhandled', 'playerSkinRenderer', null, null, err, 'Could not render Steve body', logger);
