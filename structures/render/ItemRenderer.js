@@ -9,9 +9,9 @@ import {
 } from 'block-model-renderer';
 import rootLogger from '../../utilities/logger/Logger.js';
 import features from '../../utilities/logger/features.js';
-import { compareMinecraftVersions } from '../../utilities/minecraft-utils.js';
 import { trackError } from '../analytics/AnalyticsCollector.js';
 import AssetsManager from './MinecraftAssetsManager.js';
+import { compareMinecraftVersions } from '../../utilities/minecraft-utils.js';
 import ItemImages from './ItemImages.js';
 
 const logger = rootLogger.child({ feature: features.structures.render.itemRenderer });
@@ -27,10 +27,33 @@ export default class ItemRenderer {
     /** @typedef {Awaited<ReturnType<import('block-model-renderer').prepareAssets>>} PreparedAssets */
     /** @typedef {{ id: string, components?: Object }} ItemSpec - An item to render: id + optional appearance components. */
 
-    /** Minecraft version that introduced item-definition files (`assets/<ns>/items/<id>.json`). Below this, items are resolved straight from their `models/item/<id>.json` instead. */
+    /** Minecraft version that introduced item-definition files (`assets/<ns>/items/<id>.json`), which declare item tints. */
     static ITEM_DEFINITION_SINCE = '1.21.4';
+    /**
+     * Version whose item definitions lend their tints to older versions. Before item definitions, tints (leaves, grass,
+     * spawn eggs, potions, leather armor) were hardcoded in the game, so legacy models carry tint indexes but no colors.
+     * 1.21.4 is the last version whose spawn eggs are still tinted layers like the older ones.
+     */
+    static TINT_DONOR_VERSION = '1.21.4';
+    /** Legacy item ids renamed by {@link TINT_DONOR_VERSION}, mapped to the id to borrow the tint from. */
+    static TINT_DONOR_RENAMES = { grass: 'short_grass' };
+    /** The model `block-model-renderer` resolves unknown items to. */
+    static MISSING_MODEL = 'block-model-renderer:missing';
     /** Display context for item GUI icons; drives tint resolution and the model's `gui` display transform. */
     static GUI_DISPLAY = { type: 'fallback', display: 'gui' };
+    /** Version whose item models started declaring their own `gui` transform. Before it, the game turned every non-flat item model to the isometric block view itself. */
+    static MODEL_GUI_DISPLAY_SINCE = '1.9';
+    /** {@link GUI_DISPLAY} for versions before {@link MODEL_GUI_DISPLAY_SINCE}: block models without a `gui` transform get the game's built-in isometric one, flat (generated) items stay flat. */
+    static LEGACY_GUI_DISPLAY = { ...this.GUI_DISPLAY, generated: false, rotation: [30, 225, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
+
+    /**
+     * Gets the GUI display context for a version.
+     * @param {string} version - The server's Minecraft version.
+     * @returns {Object} The display to pass to `block-model-renderer`.
+     */
+    static guiDisplay(version) {
+        return version && compareMinecraftVersions(version, this.MODEL_GUI_DISPLAY_SINCE) < 0 ? this.LEGACY_GUI_DISPLAY : this.GUI_DISPLAY;
+    }
 
     /** Max width/height (px) of a single batched render, to stay within the headless-GL framebuffer limit. */
     static MAX_RENDER_DIM = 8192;
@@ -136,32 +159,36 @@ export default class ItemRenderer {
         const dir = await AssetsManager.getAssets(version, interaction);
         let prepared = this.preparedCache.get(dir);
         if(!prepared) {
-            prepared = await prepareAssets([dir]);
+            // The version enables the renderer's era rules (e.g. models/item fallback before 1.21.4, entity-model beds and signs before 26.2)
+            prepared = await prepareAssets([dir], { version });
             this.preparedCache.set(dir, prepared);
         }
         return prepared;
     }
 
     /**
-     * Resolves an item spec to the list of model references to render, branching on version.
-     * - **{@link ItemRenderer.ITEM_DEFINITION_SINCE}+**: items are described by item-definition files, so
-     *   {@link parseItemDefinition} walks the definition (honouring components — potion tint, dye, trims, …).
-     * - **older (down to 1.8)**: no item definitions exist, so the model is resolved directly from
-     *   `assets/<ns>/models/item/<id>.json`. `block-model-renderer` applies its own era-appropriate
-     *   behaviour from the passed `version` (e.g. the pre-1.13 `block/` prefix, pre-1.19.3 atlas skip).
+     * Resolves an item spec to the list of model references to render. `parseItemDefinition` walks the item
+     * definition (honouring components: potion tint, dye, trims, …) and, before 1.21.4 where item definitions
+     * didn't exist, falls back to `models/item/<id>.json` by itself (driven by the prepared assets' version).
+     * Those legacy models get their tints from {@link TINT_DONOR_VERSION}'s item definition.
      * @private
      * @param {PreparedAssets} assets - Prepared assets.
      * @param {ItemSpec} spec - The item to resolve.
      * @param {string} version - The server's Minecraft version.
      * @returns {Promise<Array<Object>>} Model references for {@link resolveModelData} + {@link loadModel}.
+     * @throws {Error} If the item can't be resolved, or the tint donor assets can't be downloaded.
      */
     static async resolveItemModels(assets, { id, components }, version) {
-        if(compareMinecraftVersions(version, this.ITEM_DEFINITION_SINCE) >= 0)
-            return parseItemDefinition(assets, id, { data: components ?? {}, display: this.GUI_DISPLAY, version });
+        const options = { components: components ?? {}, display: this.guiDisplay(version) };
+        // Unknown items (e.g. from mods) resolve to the renderer's missing model; leave them out so they fall back to text
+        const models = (await parseItemDefinition(assets, id, options)).filter(model => model.model !== this.MISSING_MODEL);
+        if(!models.length) return models;
+        if(compareMinecraftVersions(version, this.ITEM_DEFINITION_SINCE) >= 0 || models.length !== 1 || models[0].tints) return models;
 
-        const [namespace, name] = id.includes(':') ? id.split(':') : ['minecraft', id];
-        const model = namespace === 'minecraft' ? `item/${name}` : `${namespace}:item/${name}`;
-        return [{ type: 'item', model, version }];
+        const donor = await this.getPreparedAssets(this.TINT_DONOR_VERSION);
+        const name = id.replace(/^minecraft:/, '');
+        const tints = (await parseItemDefinition(donor, this.TINT_DONOR_RENAMES[name] ?? name, options).catch(() => [])).find(model => model.tints)?.tints;
+        return tints ? [{ ...models[0], tints }] : models;
     }
 
     /**
@@ -201,7 +228,7 @@ export default class ItemRenderer {
 
             // One shared 3D scene + camera for every item in this batch — items get added to `scene`
             // below, and the whole grid is rasterized in a single renderModelScene call further down.
-            const { scene, camera } = makeModelScene();
+            const { scene, camera } = await makeModelScene();
 
             // Minecraft model space uses 16 units == 1 block/item's width. We're treating each grid cell
             // as "one item-sized space", so 16 scene-units == one cell == `cell` pixels — this ratio is
@@ -242,7 +269,7 @@ export default class ItemRenderer {
                     // in the middle of its assigned grid cell.
                     for(const model of models) {
                         const resolved = await resolveModelData(assets, model);
-                        const group = await loadModel(scene, assets, resolved, { display: this.GUI_DISPLAY, version });
+                        const group = await loadModel(assets, resolved, { display: this.guiDisplay(version), parent: scene });
                         group.position.set(sceneX, sceneY, 0);
                     }
                     cellOf[i] = [col, row]; // remember where this item ended up, for the crop step below
@@ -262,7 +289,7 @@ export default class ItemRenderer {
             // The actual 3D render: one single call draws every placed item at once, producing one big
             // image containing the whole grid (this is the expensive headless-GL step we're batching to
             // avoid paying once per item).
-            const buffer = await renderModelScene(scene, camera, { width: renderWidth, height: renderHeight, version });
+            const buffer = await renderModelScene(scene, camera, { width: renderWidth, height: renderHeight });
             const gridImage = await Canvas.loadImage(buffer);
 
             // Cut the single grid image back apart into one small image per item, by copying each
