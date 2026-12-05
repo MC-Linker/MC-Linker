@@ -35,3 +35,20 @@ export async function downloadFile(url, dest) {
     if(!res.ok || !res.body) throw new Error(`GET ${url} → ${res.status}`);
     await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(dest));
 }
+
+/**
+ * Returns the public base url of this bot's API (`PUBLIC_URL`, required at startup), e.g. `https://api.example.com`.
+ * Player avatar images (`/avatar/:id`) and the linked roles OAuth callback are served under it.
+ * @returns {string} The base url without a trailing slash.
+ */
+export function getPublicURL() {
+    return process.env.PUBLIC_URL.replace(/\/+$/, '');
+}
+
+/**
+ * Returns the redirect uri for the linked roles OAuth flow: `<PUBLIC_URL>/linked-role/callback`.
+ * @returns {string} The redirect uri.
+ */
+export function getLinkedRolesRedirectURI() {
+    return `${getPublicURL()}/linked-role/callback`;
+}
