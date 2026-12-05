@@ -434,7 +434,7 @@ not serializable and must be excluded from broadcasts.
 ### Player Avatars
 
 Player skins come **only from Mojang's skin host** (`textures.minecraft.net`) — never add third-party skin/avatar
-render services (crafatar, minotar, mc-heads, skinrender, …). `PlayerHeadRenderer` (`structures/render/`) owns this:
+render services (crafatar, minotar, mc-heads, skinrender, …). `PlayerSkinRenderer` (`structures/render/`) owns this:
 - `getAvatarURL(username, uuid?)` returns `<PUBLIC_URL>/avatar/<hash>.png`, served by the `Avatar` REST route
   (`getHead()` composites face + hat). Pass the uuid whenever it's known: an online-mode uuid goes straight to
   `sessionserver.mojang.com`, a Floodgate (Bedrock) uuid is looked up by xuid on the GeyserMC API (which returns the

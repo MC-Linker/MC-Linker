@@ -111,7 +111,7 @@
       "containerRenderer": null,
       "itemImages": null,
       "itemRenderer": null,
-      "playerHeadRenderer": null
+      "playerSkinRenderer": null
     }
   },
   "utilities": {
