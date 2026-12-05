@@ -23,7 +23,7 @@ RUN echo \
 
 RUN apt-get install -y docker-ce-cli docker-compose-plugin
 
-# Native build deps for `gl` (headless-gl, pulled in by block-model-renderer's headless-three).
+# Native build deps for `gl` (headless-gl, the GL backend block-model-renderer renders items with).
 # xvfb: headless-gl still opens a GLX context, which needs a (virtual) X server even for software
 # rendering (Mesa llvmpipe) — there's no real GPU/display in this container, so run under Xvfb.
 RUN apt-get install -y \
