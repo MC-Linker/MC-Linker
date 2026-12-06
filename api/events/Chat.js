@@ -1,6 +1,7 @@
 import WSEvent from '../WSEvent.js';
 import keys from '../../utilities/keys.js';
-import { getCachedAvatarURL, parseMentions, searchAdvancements } from '../../utilities/utils.js';
+import { parseMentions, searchAdvancements } from '../../utilities/utils.js';
+import PlayerSkinRenderer from '../../structures/render/PlayerSkinRenderer.js';
 import { addPh, getEmbed } from '../../utilities/messages.js';
 import ChatDispatchHandler from './chat-handlers/ChatDispatchHandler.js';
 import WebhookPoolManager from './chat-handlers/WebhookPoolManager.js';
@@ -84,7 +85,7 @@ export default class Chat extends WSEvent {
         this.queueProcessor.client ??= client;
         this.monitor.recordIncoming();
 
-        const { type, player } = data;
+        const { type, player, uuid } = data;
         const message = data.message ?? '';
 
         const channels = server.chatChannels.filter(c => c.types.includes(type));
@@ -94,7 +95,7 @@ export default class Chat extends WSEvent {
         if(['player_command', 'console_command', 'block_command'].includes(type) && server.settings.isFilteredCommand(message)) return;
 
         const guildId = server.id;
-        const authorURL = player ? await this.monitor.track('avatarURL', () => getCachedAvatarURL(player)) : null;
+        const authorURL = player ? await this.monitor.track('avatarURL', () => PlayerSkinRenderer.getAvatarURL(player, uuid)) : null;
 
         const placeholders = { username: player, author_url: authorURL, message };
 

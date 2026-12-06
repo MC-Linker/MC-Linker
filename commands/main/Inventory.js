@@ -1,12 +1,11 @@
-import Canvas from 'skia-canvas';
 import Discord, { ButtonStyle } from 'discord.js';
 import { addPh, getComponent, getEmbed, setCachedFooter } from '../../utilities/messages.js';
 import keys from '../../utilities/keys.js';
 import Command from '../../structures/Command.js';
 import Pagination from '../../structures/helpers/Pagination.js';
+import PlayerSkinRenderer from '../../structures/render/PlayerSkinRenderer.js';
 import {
     getLivePlayerNbt,
-    getMinecraftAvatarURL,
     getMinecraftData,
     stringifyMinecraftJson,
 } from '../../utilities/utils.js';
@@ -22,39 +21,21 @@ export default class Inventory extends Command {
         45: keys.commands.inventory.slots.offhand,
     };
 
+    /** Keys of the 1.21.5+ "equipment" compound mapped to their legacy Inventory data slots. */
+    _equipmentDataSlots = {
+        head: 103,
+        chest: 102,
+        legs: 101,
+        feet: 100,
+        offhand: -106,
+    };
+
     constructor() {
         super({
             name: 'inventory',
             requiresUserIndex: 0,
             category: 'main',
         });
-    }
-
-    /**
-     * Fetches a player's positioned skin image, returning null if the skin service fails.
-     * @private
-     * @param {string} uuidOrUsername - The player UUID or username used by the skin service.
-     * @param {import('pino').Logger} logger - The command logger.
-     * @returns {Promise<Canvas.Image|null>} The skin image, or null if the request fails.
-     */
-    async getSkin(uuidOrUsername, logger) {
-        const url = `https://skinrender.dev/render/${encodeURIComponent(uuidOrUsername)}/body?width=195&height=393&pitch=10&yaw=5&headYaw=10&default=none`;
-
-        try {
-            const response = await fetch(url);
-            if(!response.ok) throw new Error(`GET ${url} → ${response.status}`);
-
-            const contentType = response.headers.get('content-type');
-            if(!contentType?.startsWith('image/png')) throw new Error(`GET ${url} returned ${contentType ?? 'no content type'}`);
-
-            const image = Buffer.from(await response.arrayBuffer());
-            if(!image.length) throw new Error(`GET ${url} returned an empty image`);
-            return await Canvas.loadImage(image);
-        }
-        catch(err) {
-            logger.warn({ err, player: uuidOrUsername }, 'Could not load player skin; leaving the player area blank');
-            return null;
-        }
     }
 
     /**
@@ -77,6 +58,12 @@ export default class Inventory extends Command {
         const playerData = playerDataResult.data;
         const isCached = playerDataResult.cached;
 
+        //Since 1.21.5 armor and offhand are stored in "equipment" instead of the Inventory list
+        const equipment = playerData.equipment ?? {};
+        for(const [key, slot] of Object.entries(this._equipmentDataSlots)) {
+            if(equipment[key]) playerData.Inventory.push({ ...equipment[key], Slot: slot });
+        }
+
         //Convert slots to network slots
         playerData.Inventory = playerData.Inventory.map(item => {
             return {
@@ -98,8 +85,11 @@ export default class Inventory extends Command {
             logger,
         });
 
-        const skinImg = await this.getSkin(server.online ? user.uuid : user.username, logger);
-        if(skinImg) ctx.drawImage(skinImg, 70, 20, 65, 131);
+        const body = await PlayerSkinRenderer.getBody(user.username, user.uuid);
+        if(body) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.drawImage(body, 70, 20, 65, 131);
+        }
 
         const invAttach = new Discord.AttachmentBuilder(
             await invCanvas.toBuffer('png'),
@@ -110,7 +100,7 @@ export default class Inventory extends Command {
         // Send without buttons if showDetails is false
         if(!showDetails) return await interaction.editReply({ files: [invAttach], embeds: [invEmbed] });
 
-        const paginationPages = await this.getInventoryPages(itemButtons, playerData.Inventory, user.username, invEmbed, invAttach, mcData, renderer, logger);
+        const paginationPages = await this.getInventoryPages(itemButtons, playerData.Inventory, user, invEmbed, invAttach, mcData, renderer, logger);
         const pagination = new Pagination(client, interaction, paginationPages, {
             showStartPageOnce: true,
             highlightSelectedButton: ButtonStyle.Primary,
@@ -296,7 +286,7 @@ export default class Inventory extends Command {
      * Constructs pagination pages for the specified inventory and buttons
      * @param {Discord.ButtonBuilder[]} inventoryButtons - The buttons to use for each item in the inventory
      * @param {Object} inventory - The inventory nbt data to use
-     * @param {string} username - The username of the player
+     * @param {{ username: string, uuid: ?string }} user - The player
      * @param {Discord.EmbedBuilder} embed - The embed to use for each of the pages
      * @param {Discord.AttachmentBuilder} attach - The attachment to use for each of the pages
      * @param {import('minecraft-data').IndexedData} mcData - The minecraft data for the server version
@@ -304,7 +294,7 @@ export default class Inventory extends Command {
      * @param {import('../../utilities/logger/Logger.js').default} [logger] - Per-execution child logger.
      * @returns {Promise<PaginationPages>}
      */
-    async getInventoryPages(inventoryButtons, inventory, username, embed, attach, mcData, renderer, logger = null) {
+    async getInventoryPages(inventoryButtons, inventory, user, embed, attach, mcData, renderer, logger = null) {
         const armorSlotCoords = renderer.armorSlotCoords;
         const armorSlotNames = this._armorSlotNames;
         /** @type {PaginationPages} */
@@ -338,8 +328,8 @@ export default class Inventory extends Command {
                     id: item.id,
                     count: item.count ?? item.Count,
                     max_count: itemStats?.stackSize ?? 64,
-                    username: username,
-                    avatar: await getMinecraftAvatarURL(username),
+                    username: user.username,
+                    avatar: await PlayerSkinRenderer.getAvatarURL(user.username, user.uuid),
                 },
             );
             const isSpecialItem = this.addInfo(itemEmbed, item.components ?? item.tag, itemStats, mcData);
@@ -381,7 +371,7 @@ export default class Inventory extends Command {
                     await shulkerImage.toBuffer('png'),
                     { name: `Shulker_Contents.png`, description: keys.commands.inventory.shulker_description },
                 );
-                const shulkerEmbed = getEmbed(keys.commands.inventory.success.final_shulker, { username });
+                const shulkerEmbed = getEmbed(keys.commands.inventory.success.final_shulker, { username: user.username });
 
                 paginationPages[buttonId] = {
                     button,
@@ -389,7 +379,7 @@ export default class Inventory extends Command {
                         ...await this.getInventoryPages(
                             shulkerButtons,
                             inventory,
-                            username,
+                            user,
                             shulkerEmbed,
                             shulkerAttach,
                             mcData,

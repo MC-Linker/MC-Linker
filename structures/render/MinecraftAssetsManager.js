@@ -1,6 +1,8 @@
 import fs from 'fs-extra';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import AdmZip from 'adm-zip';
 import rootLogger from '../../utilities/logger/Logger.js';
 import features from '../../utilities/logger/features.js';
@@ -27,8 +29,9 @@ export default class MinecraftAssetsManager {
     /** Marker file written once a version's assets are fully extracted. Records the extraction scope. */
     static COMPLETE_MARKER = '.complete';
     /**
-     * Scope of files the extractor currently keeps. Bumping this invalidates older on-disk caches so they
-     * are re-extracted (e.g. when a future phase additionally extracts `data/minecraft/advancement/`).
+     * Scope of files the extractor currently keeps. Extractions live in a folder per scope
+     * (see {@link MinecraftAssetsManager.versionDir}), so bumping this re-extracts into a new folder instead
+     * of replacing a published one (e.g. when a future phase additionally extracts `data/minecraft/advancement/`).
      * @type {string}
      */
     static EXTRACT_SCOPE = 'render-v1';
@@ -39,10 +42,22 @@ export default class MinecraftAssetsManager {
     static EXTRACT_PREFIXES = ['assets/', 'pack.mcmeta'];
     /** Time-to-live for the cached version manifest, in milliseconds. */
     static MANIFEST_TTL = 60 * 60 * 1000;
+    /** Timeout for a version manifest request, in milliseconds. */
+    static MANIFEST_TIMEOUT = 15 * 1000;
+    /**
+     * Overall deadline for a cache miss (lock wait, metadata request, jar download and extraction), in
+     * milliseconds. A client jar is ~30-60 MB, so this leaves room for slow links while still letting
+     * commands fail instead of hanging on a stalled stream.
+     */
+    static DOWNLOAD_TIMEOUT = 3 * 60 * 1000;
+    /** How often a process waiting for another process's extraction rechecks the lock, in milliseconds. */
+    static LOCK_POLL_INTERVAL = 1000;
+    /** Age after which an extraction lock is considered abandoned by a crashed process, in milliseconds. */
+    static LOCK_STALE_AFTER = this.DOWNLOAD_TIMEOUT + 60 * 1000;
 
     /**
-     * In-flight extraction promises per resolved version id. Deduplicates concurrent callers so a given
-     * version is only ever downloaded/extracted once.
+     * In-flight cache checks/extractions per resolved version id. Deduplicates concurrent callers in this
+     * process; {@link MinecraftAssetsManager.acquireLock} coordinates processes sharing the assets volume.
      * @private
      * @type {Map<string, Promise<string>>}
      */
@@ -62,27 +77,220 @@ export default class MinecraftAssetsManager {
      * @param {string} version - The server version, exact (`"1.21.4"`) or partial (`"1.21"`).
      * @param {(import('discord.js').BaseInteraction & import('../../types/TranslatedResponses.js').TranslatedResponses)} [interaction] - Optional deferred interaction; edited with a "downloading assets" step embed on a cache miss.
      * @returns {Promise<string>} Path to the extracted resource-pack directory for the resolved version.
-     * @throws {Error} If the version can't be resolved, or the jar can't be downloaded/extracted.
+     * @throws {Error} If the version can't be resolved, or the jar can't be downloaded/extracted in time.
      */
     static async getAssets(version, interaction = null) {
         const resolvedId = await this.resolveVersion(version);
         if(!resolvedId) throw new Error(`Could not resolve a Minecraft version for "${version}"`);
 
-        const dir = path.join(this.ASSETS_ROOT, resolvedId);
-        if(this.downloadPromises.has(resolvedId)) return await this.downloadPromises.get(resolvedId);
+        // Register the in-flight promise synchronously, before any further await, so concurrent callers for
+        // the same version always share one disk check + extraction instead of racing past each other.
+        let promise = this.downloadPromises.get(resolvedId);
+        if(!promise) {
+            const dir = this.versionDir(resolvedId);
+            promise = this.ensureExtracted(resolvedId, dir, interaction)
+                .finally(() => this.downloadPromises.delete(resolvedId));
+            this.downloadPromises.set(resolvedId, promise);
+        }
+        return await promise;
+    }
+
+    /**
+     * Directory a version's assets are extracted to. It includes {@link MinecraftAssetsManager.EXTRACT_SCOPE},
+     * so a published directory is never replaced: it is either missing or complete, and a scope bump uses a
+     * new directory. The last path segment stays the version id.
+     * @param {string} versionId - The resolved version id.
+     * @returns {string} The version directory.
+     */
+    static versionDir(versionId) {
+        return path.join(this.ASSETS_ROOT, this.EXTRACT_SCOPE, versionId);
+    }
+
+    /**
+     * Returns `dir` once it holds a complete extraction, downloading + extracting under the cross-process
+     * lock on a cache miss. The whole cache miss (waiting for the lock, manifest/metadata requests, jar
+     * download and extraction) is bounded by {@link MinecraftAssetsManager.DOWNLOAD_TIMEOUT}.
+     * @private
+     * @param {string} resolvedId - The resolved version id.
+     * @param {string} dir - The destination version directory.
+     * @param {(import('discord.js').BaseInteraction & import('../../types/TranslatedResponses.js').TranslatedResponses)} [interaction] - Optional deferred interaction for the loading step.
+     * @returns {Promise<string>} `dir`.
+     * @throws {Error} If the download or extraction fails or exceeds the timeout.
+     */
+    static async ensureExtracted(resolvedId, dir, interaction) {
         if(await this.isExtracted(dir)) return dir;
 
         await interaction?.editReplyTl(keys.common.step.loading_assets, { version: resolvedId });
 
-        const promise = this.downloadAndExtract(resolvedId, dir).then(() => dir);
-        this.downloadPromises.set(resolvedId, promise);
-
+        const signal = AbortSignal.timeout(this.DOWNLOAD_TIMEOUT);
+        // Unique across processes and containers (pids are not), so it can safely name the lock owner and the
+        // staging files on the shared assets volume.
+        const token = randomUUID();
         try {
-            return await promise;
+            const owned = await this.acquireLock(dir, token, signal);
+            if(!owned) return dir; // Another process finished the extraction while we waited.
+
+            try {
+                // Recheck after acquiring ownership: a previous owner may have published it in the meantime.
+                if(!await this.isExtracted(dir)) await this.downloadAndExtract(resolvedId, dir, token, signal);
+            }
+            finally {
+                await this.releaseLock(dir, token);
+            }
+            return dir;
+        }
+        catch(err) {
+            if(signal.aborted) {
+                throw new Error(`Downloading Minecraft ${resolvedId} assets timed out after ${this.DOWNLOAD_TIMEOUT / 1000}s`, { cause: err });
+            }
+            throw err;
+        }
+    }
+
+    /**
+     * Path of the lock file guarding extraction of a version directory.
+     * @private
+     * @param {string} dir - The version directory.
+     * @returns {string} The lock path.
+     */
+    static lockPath(dir) {
+        return `${dir}.lock`;
+    }
+
+    /**
+     * Reads a lock's owner token and age in one go, from a single open file handle, so both always belong
+     * to the same lock even if the lock is replaced meanwhile.
+     * @private
+     * @param {string} lock - The lock path.
+     * @returns {Promise<?{ token: string, mtimeMs: number }>} The lock, or `null` if there is none. A lock
+     * directory left by an older version of this code gets a token derived from its inode.
+     */
+    static async readLock(lock) {
+        let handle;
+        try {
+            handle = await fs.promises.open(lock, 'r');
+            const stat = await handle.stat();
+            if(stat.isDirectory()) return { token: `legacy-dir-${stat.ino}`, mtimeMs: stat.mtimeMs };
+            return { token: (await handle.readFile('utf8')).trim(), mtimeMs: stat.mtimeMs };
+        }
+        catch {
+            return null;
         }
         finally {
-            this.downloadPromises.delete(resolvedId);
+            await handle?.close().catch(() => {});
         }
+    }
+
+    /**
+     * Acquires the extraction lock for `dir`, shared by every process using the same assets volume.
+     * The lock is a file holding the owner's token. It is created with `link()`, which atomically fails
+     * if the lock exists, so exactly one process owns it and its token is in place from the first moment.
+     * Others poll until the owner publishes the extraction (returns `false`), the lock goes away or turns
+     * stale (retry), or `signal` aborts.
+     * @private
+     * @param {string} dir - The version directory.
+     * @param {string} token - This attempt's unique owner token.
+     * @param {AbortSignal} signal - Aborts the wait.
+     * @returns {Promise<boolean>} `true` if this process now owns the lock, `false` if the version was
+     * extracted by another process while waiting.
+     * @throws {Error} If `signal` aborts first.
+     */
+    static async acquireLock(dir, token, signal) {
+        const lock = this.lockPath(dir);
+        const candidate = `${lock}.${token}`;
+        await fs.ensureDir(path.dirname(lock));
+        await fs.writeFile(candidate, token);
+
+        try {
+            for(;;) {
+                signal.throwIfAborted();
+                try {
+                    await fs.link(candidate, lock);
+                    return true;
+                }
+                catch(err) {
+                    if(err.code !== 'EEXIST') throw err;
+                }
+
+                if(await this.isExtracted(dir)) return false;
+
+                // An owner gives up after DOWNLOAD_TIMEOUT, so an older lock was left behind by a crashed process.
+                const current = await this.readLock(lock);
+                if(current && Date.now() - current.mtimeMs > this.LOCK_STALE_AFTER) {
+                    await this.reapStaleLock(lock, current.token);
+                    continue;
+                }
+
+                await sleep(this.LOCK_POLL_INTERVAL, undefined, { signal });
+            }
+        }
+        finally {
+            // The lock (if acquired) is a hard link to the same file, so it survives this.
+            await fs.remove(candidate).catch(() => {});
+        }
+    }
+
+    /**
+     * Removes a stale lock without ever removing or displacing a lock created after it was judged stale.
+     *
+     * The lock path itself is never moved. Instead, waiters first claim the right to reap that one lock by
+     * creating a marker named after its token with `link()`, so exactly one waiter wins per stale lock. The
+     * winner checks that the lock still holds that token and deletes it. Nobody else can change the lock in
+     * between: its owner is gone, other waiters lose the claim, and no new lock can be created while it exists.
+     * A waiter that judged an older lock stale either loses the claim or finds a different token and leaves
+     * the lock alone.
+     *
+     * The marker is itself a lock (holding its claimer's token), so a marker abandoned by a crashed reaper is
+     * reaped the same way, by recursing on it. That gives it the same guarantee instead of a weaker
+     * check-then-delete.
+     * @private
+     * @param {string} lock - The lock path.
+     * @param {string} staleToken - The token of the lock that was judged stale.
+     * @returns {Promise<void>}
+     */
+    static async reapStaleLock(lock, staleToken) {
+        const marker = `${lock}.reap-${staleToken}`;
+        const id = randomUUID();
+        const claim = `${marker}.${id}`;
+        await fs.writeFile(claim, id);
+        try {
+            await fs.link(claim, marker);
+        }
+        catch(err) {
+            if(err.code !== 'EEXIST') throw err;
+            // Another waiter is reaping this lock. Only if that waiter crashed does its marker go stale.
+            const current = await this.readLock(marker);
+            if(current && Date.now() - current.mtimeMs > this.LOCK_STALE_AFTER) await this.reapStaleLock(marker, current.token);
+            return;
+        }
+        finally {
+            await fs.remove(claim).catch(() => {});
+        }
+
+        try {
+            if((await this.readLock(lock))?.token === staleToken) {
+                await fs.remove(lock);
+                logger.warn(`Removed stale Minecraft assets lock ${lock}`);
+            }
+        }
+        finally {
+            // Safe to drop: a waiter that claims this token again later finds a different token (or no lock)
+            // and leaves it alone.
+            await fs.remove(marker).catch(() => {});
+        }
+    }
+
+    /**
+     * Releases the extraction lock if this attempt still owns it. An owner can't outlive
+     * {@link MinecraftAssetsManager.LOCK_STALE_AFTER}, so its lock is never reaped while it runs.
+     * @private
+     * @param {string} dir - The version directory.
+     * @param {string} token - This attempt's unique owner token.
+     * @returns {Promise<void>}
+     */
+    static async releaseLock(dir, token) {
+        const lock = this.lockPath(dir);
+        if((await this.readLock(lock))?.token === token) await fs.remove(lock).catch(() => {});
     }
 
     /**
@@ -106,12 +314,14 @@ export default class MinecraftAssetsManager {
     /**
      * Returns the version manifest, cached for {@link MinecraftAssetsManager.MANIFEST_TTL}.
      * @private
+     * @param {AbortSignal} [signal] - The caller's overall deadline, combined with {@link MinecraftAssetsManager.MANIFEST_TIMEOUT}.
      * @returns {Promise<VersionManifest|null>} The manifest data, or `null` on failure.
      */
-    static async getManifest() {
+    static async getManifest(signal) {
         if(this.manifest && Date.now() - this.manifest.fetchedAt < this.MANIFEST_TTL) return this.manifest.data;
 
-        const data = await fetchJson(this.VERSION_MANIFEST_URL);
+        const timeout = AbortSignal.timeout(this.MANIFEST_TIMEOUT);
+        const data = await fetchJson(this.VERSION_MANIFEST_URL, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
         if(!data?.versions) return null;
         this.manifest = { data, fetchedAt: Date.now() };
         return data;
@@ -141,25 +351,28 @@ export default class MinecraftAssetsManager {
      * @private
      * @param {string} resolvedId - The resolved version id.
      * @param {string} dir - The destination version directory.
+     * @param {string} token - Unique token naming this attempt's staging files.
+     * @param {AbortSignal} signal - Cancels the requests, the download and the extraction.
      * @returns {Promise<void>}
-     * @throws {Error} If the version isn't in the manifest or has no client download.
+     * @throws {Error} If the version isn't in the manifest or has no client download, or `signal` aborts.
      */
-    static async downloadAndExtract(resolvedId, dir) {
-        const manifest = await this.getManifest();
+    static async downloadAndExtract(resolvedId, dir, token, signal) {
+        const manifest = await this.getManifest(signal);
         const entry = manifest?.versions.find(v => v.id === resolvedId);
         if(!entry) throw new Error(`Version ${resolvedId} not found in manifest`);
 
         // manifest → per-version metadata → client jar download url.
-        const meta = await fetchJson(entry.url);
+        const meta = await fetchJson(entry.url, { signal });
         const clientUrl = meta?.downloads?.client?.url;
         if(!clientUrl) throw new Error(`No client download for version ${resolvedId}`);
 
-        const jarPath = path.join(os.tmpdir(), `mclinker-${resolvedId}-${process.pid}.jar`);
-        const tmpDir = `${dir}.tmp`;
+        const jarPath = path.join(os.tmpdir(), `mclinker-${resolvedId}-${token}.jar`);
+        // Unique per attempt (pids can repeat across containers), so no two processes share a staging dir.
+        const tmpDir = `${dir}.tmp-${token}`;
 
         try {
             logger.debug(`Downloading Minecraft ${resolvedId} assets from ${clientUrl}`);
-            await downloadFile(clientUrl, jarPath);
+            await downloadFile(clientUrl, jarPath, { signal });
 
             //remove to clear previous contents
             await fs.remove(tmpDir);
@@ -167,6 +380,7 @@ export default class MinecraftAssetsManager {
 
             const zip = new AdmZip(jarPath);
             for(const zipEntry of zip.getEntries()) {
+                signal.throwIfAborted();
                 const name = zipEntry.entryName;
                 // Directory entries are empty markers (e.g. `assets/`) with no data; the files inside are
                 // their own entries (`assets/minecraft/...`) and are still matched + written below, with
@@ -187,9 +401,19 @@ export default class MinecraftAssetsManager {
                 }),
             );
 
-            // Atomic-ish swap: remove any stale dir, then move the fully-extracted temp dir into place.
-            await fs.remove(dir);
-            await fs.move(tmpDir, dir);
+            signal.throwIfAborted();
+            // Publish by renaming the complete staging dir into place. The target is either missing or a
+            // complete extraction (nothing else is ever renamed there), so a duplicate extraction (if a lock is
+            // ever lost, e.g. to a process paused past LOCK_STALE_AFTER) only costs a download: its rename
+            // fails and the copy already published is kept, never moved or deleted.
+            try {
+                await fs.rename(tmpDir, dir);
+            }
+            catch(err) {
+                if(!await this.isExtracted(dir)) throw new Error(`Could not publish Minecraft ${resolvedId} assets to ${dir}`, { cause: err });
+                logger.debug(`Minecraft ${resolvedId} assets were published by another process meanwhile`);
+                return;
+            }
             logger.debug(`Extracted Minecraft ${resolvedId} assets to ${dir}`);
         }
         finally {

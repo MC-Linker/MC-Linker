@@ -28,63 +28,43 @@ export function getMinecraftData(version) {
     // MinecraftData() returns null (doesn't throw) for an unresolvable version, e.g. snapshots/build ids.
     const data = MinecraftData(version);
     if(!data) {
+        // A release newer than minecraft-data knows (e.g. 26.2) is closest to the newest one it does know
+        const fallback = getClosestMinecraftDataVersion(version);
+        if(fallback && fallback !== version) {
+            const closest = getMinecraftData(fallback);
+            mcDataCache.set(version, closest);
+            return closest;
+        }
         if(version !== MinecraftDataVersion) return getMinecraftData(MinecraftDataVersion);
         throw new Error(`minecraft-data does not support version ${version}`);
+    }
+
+    // minecraft-data lists every damageable item of 1.20.5 and 1.20.6 with a max durability of 1; take 1.21's values
+    if(data.version.minecraftVersion === '1.20.5' || data.version.minecraftVersion === '1.20.6') {
+        const fixed = MinecraftData('1.21.1');
+        for(const item of data.itemsArray) {
+            if(item.maxDurability === 1 && fixed.itemsByName[item.name]?.maxDurability) item.maxDurability = fixed.itemsByName[item.name].maxDurability;
+        }
     }
 
     mcDataCache.set(version, data);
     return data;
 }
 
+/**
+ * Finds the newest release minecraft-data supports that isn't newer than the given version.
+ * @param {string} version - A Minecraft release version (e.g. "26.2").
+ * @returns {?string} The closest supported release, or null for versions that aren't plain releases or predate all supported ones.
+ */
+function getClosestMinecraftDataVersion(version) {
+    if(!/^\d+(\.\d+){1,2}$/.test(version)) return null;
+    return MinecraftData.supportedVersions.pc
+        .filter(supported => /^\d+(\.\d+){1,2}$/.test(supported) && compareMinecraftVersions(supported, version) <= 0)
+        .sort(compareMinecraftVersions)
+        .at(-1) ?? null;
+}
+
 const mcData = getMinecraftData(MinecraftDataVersion);
-
-/**
- * Retrieves a url to the minecraft avatar for the given username. If the user doesn't exist, this will return steve's avatar.
- * @param {string} username - The username to get the avatar for.
- * @returns {Promise<string>} - The url of the avatar.
- */
-export async function getMinecraftAvatarURL(username) {
-    const url = `https://minotar.net/helm/${username}`;
-    try {
-        const res = await fetch(url);
-        //If the user doesn't exist, return steve
-        if(res.status === 404) return url.replace(username, 'MHF_STEVE');
-        return url;
-    }
-    catch(err) {
-        return url.replace(username, 'MHF_STEVE');
-    }
-}
-
-const AVATAR_CACHE_TTL_MS = 60 * 60_000; // 1 hour
-const AVATAR_CACHE_MAX_SIZE = 5000;
-
-/**
- * @type {Map<string, { url: string, cachedAt: number }>}
- */
-const avatarCache = new Map();
-
-/**
- * Returns a cached Minecraft avatar URL, only making the HTTP call when the cache is expired or missing.
- * @param {string} player - The player username.
- * @returns {Promise<string>} The avatar URL.
- */
-export async function getCachedAvatarURL(player) {
-    const cached = avatarCache.get(player);
-    if(cached && Date.now() - cached.cachedAt < AVATAR_CACHE_TTL_MS) return cached.url;
-
-    const url = await getMinecraftAvatarURL(player);
-    avatarCache.set(player, { url, cachedAt: Date.now() });
-
-    // Evict oldest entries when cache grows too large
-    if(avatarCache.size > AVATAR_CACHE_MAX_SIZE) {
-        const deleteCount = avatarCache.size - AVATAR_CACHE_MAX_SIZE;
-        const iterator = avatarCache.keys();
-        for(let i = 0; i < deleteCount; i++) avatarCache.delete(iterator.next().value);
-    }
-
-    return url;
-}
 
 /**
  * @typedef {object} AdvancementData
