@@ -21,6 +21,15 @@ export default class Inventory extends Command {
         45: keys.commands.inventory.slots.offhand,
     };
 
+    /** Keys of the 1.21.5+ "equipment" compound mapped to their legacy Inventory data slots. */
+    _equipmentDataSlots = {
+        head: 103,
+        chest: 102,
+        legs: 101,
+        feet: 100,
+        offhand: -106,
+    };
+
     constructor() {
         super({
             name: 'inventory',
@@ -48,6 +57,12 @@ export default class Inventory extends Command {
 
         const playerData = playerDataResult.data;
         const isCached = playerDataResult.cached;
+
+        //Since 1.21.5 armor and offhand are stored in "equipment" instead of the Inventory list
+        const equipment = playerData.equipment ?? {};
+        for(const [key, slot] of Object.entries(this._equipmentDataSlots)) {
+            if(equipment[key]) playerData.Inventory.push({ ...equipment[key], Slot: slot });
+        }
 
         //Convert slots to network slots
         playerData.Inventory = playerData.Inventory.map(item => {
