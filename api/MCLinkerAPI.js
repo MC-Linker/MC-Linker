@@ -531,6 +531,9 @@ export default class MCLinkerAPI extends EventEmitter {
             return socket.disconnect();
         }
 
+        // Drop events the guild shard would discard anyway, before paying for the cross-shard eval
+        if(!await route.shouldDispatch(data, server)) return callback?.({ status: 'success' });
+
         const startTime = Date.now();
 
         // Events with ackEarly are acked right away, so shard 0 doesn't wait for the guild shard

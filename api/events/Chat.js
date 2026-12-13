@@ -1,3 +1,4 @@
+import { RateLimiterMemory } from 'rate-limiter-flexible';
 import WSEvent from '../WSEvent.js';
 import keys from '../../utilities/keys.js';
 import { getCachedAvatarURL, parseMentions, searchAdvancements } from '../../utilities/utils.js';
@@ -12,6 +13,10 @@ import {
     DISPATCH_HIGH_LOAD_EXIT_THRESHOLD,
     DISPATCH_HIGH_LOAD_SUMMARY_INTERVAL_MS,
 } from './chat-handlers/ChatConstants.js';
+
+const COMMAND_TYPES = ['player_command', 'console_command', 'block_command'];
+// Machine-generated command events, which can arrive far faster than Discord can show them
+const RATE_LIMITED_TYPES = ['console_command', 'block_command'];
 
 /**
  * @typedef {Object} ChatRequest
@@ -74,6 +79,36 @@ export default class Chat extends WSEvent {
     }
 
     /**
+     * Per-server limit for console and command block events. Repeating command blocks can fire 20 times per second each.
+     * @type {RateLimiterMemory}
+     */
+    commandRateLimiter = new RateLimiterMemory({ points: 5, duration: 1 });
+
+    /**
+     * @inheritdoc
+     * @param {ChatRequest} data - The request data.
+     * @param {ServerConnection} server
+     */
+    async shouldDispatch(data, server) {
+        const { type } = data;
+        if(!server.chatChannels.some(c => c.types.includes(type))) return false;
+
+        if(COMMAND_TYPES.includes(type)) {
+            if(server.settings.isFilteredCommand(data.message ?? '')) return false;
+        }
+
+        if(RATE_LIMITED_TYPES.includes(type)) {
+            try {
+                await this.commandRateLimiter.consume(server.id);
+            }
+            catch {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * @inheritdoc
      * @param {ChatRequest} data - The request data.
      * @param server
@@ -91,7 +126,7 @@ export default class Chat extends WSEvent {
         if(channels.length === 0) return; //No channels to send to
 
         //Check whether command is blocked
-        if(['player_command', 'console_command', 'block_command'].includes(type) && server.settings.isFilteredCommand(message)) return;
+        if(COMMAND_TYPES.includes(type) && server.settings.isFilteredCommand(message)) return;
 
         const guildId = server.id;
         const authorURL = player ? await this.monitor.track('avatarURL', () => getCachedAvatarURL(player)) : null;

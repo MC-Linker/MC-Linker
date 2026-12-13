@@ -60,6 +60,17 @@ export default class WSEvent {
     }
 
     /**
+     * Cheap check that runs on shard 0 before the event is dispatched to the guild shard.
+     * Return false to drop the event without dispatching it.
+     * @param {T} data - The data sent with the request.
+     * @param {ServerConnection} server - The server the event is sent to.
+     * @returns {boolean|Promise<boolean>}
+     */
+    shouldDispatch(data, server) {
+        return true;
+    }
+
+    /**
      * Implements the WS event's specific logic.
      * @param {T} data - The data sent with the request.
      * @param {?ServerConnection} server - The server the event is sent to.
