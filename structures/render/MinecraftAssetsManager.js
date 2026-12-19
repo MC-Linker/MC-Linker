@@ -7,7 +7,7 @@ import AdmZip from 'adm-zip';
 import rootLogger from '../../utilities/logger/Logger.js';
 import features from '../../utilities/logger/features.js';
 import keys from '../../utilities/keys.js';
-import { downloadFile, fetchJson } from '../../utilities/http-utils.js';
+import { downloadFile, fetchJsonWithRetry } from '../../utilities/http-utils.js';
 
 const logger = rootLogger.child({ feature: features.structures.render.assetsManager });
 
@@ -322,7 +322,7 @@ export default class MinecraftAssetsManager {
         if(this.manifest && Date.now() - this.manifest.fetchedAt < this.MANIFEST_TTL) return this.manifest.data;
 
         const timeout = AbortSignal.timeout(this.MANIFEST_TIMEOUT);
-        const data = await fetchJson(this.VERSION_MANIFEST_URL, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        const data = await fetchJsonWithRetry(this.VERSION_MANIFEST_URL, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
         if(!data?.versions) return null;
         this.manifest = { data, fetchedAt: Date.now() };
         return data;
@@ -363,7 +363,7 @@ export default class MinecraftAssetsManager {
         if(!entry) throw new Error(`Version ${resolvedId} not found in manifest`);
 
         // manifest → per-version metadata → client jar download url.
-        const meta = await fetchJson(entry.url, { signal });
+        const meta = await fetchJsonWithRetry(entry.url, { signal });
         const clientUrl = meta?.downloads?.client?.url;
         if(!clientUrl) throw new Error(`No client download for version ${resolvedId}`);
 

@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /**
  * Fetches and parses a JSON document.
@@ -11,7 +12,7 @@ import { pipeline } from 'node:stream/promises';
  */
 export async function fetchJson(url, { signal } = {}) {
     const res = await fetch(url, { signal });
-    if(!res.ok) throw new Error(`GET ${url} → ${res.status}`);
+    if(!res.ok) throw Object.assign(new Error(`GET ${url} → ${res.status}`), { status: res.status });
 
     const body = await res.text();
     if(!body.trim()) throw new Error(`GET ${url} → ${res.status}: empty JSON response`);
@@ -21,6 +22,28 @@ export async function fetchJson(url, { signal } = {}) {
     }
     catch(err) {
         throw new Error(`GET ${url} → ${res.status}: invalid JSON response`, { cause: err });
+    }
+}
+
+/**
+ * Like {@link fetchJson}, but retries network errors, 5xx and 429 responses with a growing delay, so a single blip
+ * doesn't fail the caller. Other 4xx responses, invalid JSON and an aborted `signal` fail right away.
+ * @param {string} url - The url to fetch.
+ * @param {{ signal?: AbortSignal, retries?: number, delayMs?: number }} [options] - Abort signal covering every
+ * attempt and the waits between them, the number of retries (default 2), and the first delay (default 500 ms, then doubled).
+ * @returns {Promise<any>} The parsed JSON.
+ * @throws {Error} The last attempt's error, or the abort reason.
+ */
+export async function fetchJsonWithRetry(url, { signal, retries = 2, delayMs = 500 } = {}) {
+    for(let attempt = 0; ; attempt++) {
+        try {
+            return await fetchJson(url, { signal });
+        }
+        catch(err) {
+            const retryable = err.status === undefined ? !err.message?.includes('invalid JSON') : err.status === 429 || err.status >= 500;
+            if(signal?.aborted || !retryable || attempt >= retries) throw err;
+            await sleep(delayMs * 2 ** attempt, undefined, { signal });
+        }
     }
 }
 
