@@ -95,7 +95,7 @@ export function drawMinecraftText(ctx, text, x, y, drawShadow = false) {
             const previousFillStyle = ctx.fillStyle;
             const shadowOffset = ctx.measureText(char).width / 5;
 
-            ctx.fillStyle = '#3E3E3E';
+            ctx.fillStyle = '#3F3F3F';
             ctx.fillText(char, x + shadowOffset, y + shadowOffset);
             ctx.fillStyle = previousFillStyle;
         }
@@ -137,7 +137,7 @@ export function drawMinecraftNumber(context, num, x = 0, y = 0, width, height) {
         ctx.drawImage(mcNumbers, num[i] * mcDigitSize[0], 0, mcDigitSize[0], mcDigitSize[1], i * (width + shadowOffset) + shadowOffset, shadowOffset, width, height);
 
     ctx.globalCompositeOperation = 'source-in';
-    ctx.fillStyle = '#3E3E3E';
+    ctx.fillStyle = '#3F3F3F';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     ctx.globalCompositeOperation = 'source-over';

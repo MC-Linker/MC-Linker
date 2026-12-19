@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import rootLogger from './logger/Logger.js';
 import features from './logger/features.js';
 import { trackError } from '../structures/analytics/AnalyticsCollector.js';
+import { getLinkedRolesRedirectURI } from './http-utils.js';
 
 const logger = rootLogger.child({ feature: features.utilities.oauth });
 
@@ -22,7 +23,7 @@ export function getOAuthURL() {
 
     const url = new URL(`https://discord.com/api/${Discord.Routes.oauth2Authorization()}`);
     url.searchParams.set('client_id', process.env.CLIENT_ID);
-    url.searchParams.set('redirect_uri', process.env.LINKED_ROLES_REDIRECT_URI);
+    url.searchParams.set('redirect_uri', getLinkedRolesRedirectURI());
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('state', state);
     url.searchParams.set('scope', 'role_connections.write identify');
@@ -42,7 +43,7 @@ export async function getTokens(code) {
                 client_id: process.env.CLIENT_ID,
                 client_secret: process.env.CLIENT_SECRET,
                 grant_type: 'authorization_code',
-                redirect_uri: process.env.LINKED_ROLES_REDIRECT_URI,
+                redirect_uri: getLinkedRolesRedirectURI(),
                 code,
             }),
             method: 'POST',

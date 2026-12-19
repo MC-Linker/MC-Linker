@@ -1,4 +1,5 @@
 import Canvas from 'skia-canvas';
+import path from 'node:path';
 import {
     loadModel,
     makeModelScene,
@@ -159,8 +160,9 @@ export default class ItemRenderer {
         const dir = await AssetsManager.getAssets(version, interaction);
         let prepared = this.preparedCache.get(dir);
         if(!prepared) {
-            // The version enables the renderer's era rules (e.g. models/item fallback before 1.21.4, entity-model beds and signs before 26.2)
-            prepared = await prepareAssets([dir], { version });
+            // The version enables the renderer's era rules (e.g. models/item fallback before 1.21.4, entity-model beds and signs before 26.2).
+            // Use the version the directory holds, not the requested one: an unknown version is served the latest release's assets.
+            prepared = await prepareAssets([dir], { version: path.basename(dir) });
             this.preparedCache.set(dir, prepared);
         }
         return prepared;
@@ -175,19 +177,24 @@ export default class ItemRenderer {
      * @param {PreparedAssets} assets - Prepared assets.
      * @param {ItemSpec} spec - The item to resolve.
      * @param {string} version - The server's Minecraft version.
+     * @param {() => Promise<?PreparedAssets>} getDonor - Returns the batch's shared {@link TINT_DONOR_VERSION} assets (`null` if unavailable).
      * @returns {Promise<Array<Object>>} Model references for {@link resolveModelData} + {@link loadModel}.
-     * @throws {Error} If the item can't be resolved, or the tint donor assets can't be downloaded.
+     * @throws {Error} If the item can't be resolved.
      */
-    static async resolveItemModels(assets, { id, components }, version) {
+    static async resolveItemModels(assets, { id, components }, version, getDonor) {
         const options = { components: components ?? {}, display: this.guiDisplay(version) };
         // Unknown items (e.g. from mods) resolve to the renderer's missing model; leave them out so they fall back to text
         const models = (await parseItemDefinition(assets, id, options)).filter(model => model.model !== this.MISSING_MODEL);
         if(!models.length) return models;
         if(compareMinecraftVersions(version, this.ITEM_DEFINITION_SINCE) >= 0 || models.length !== 1 || models[0].tints) return models;
 
-        const donor = await this.getPreparedAssets(this.TINT_DONOR_VERSION);
+        // Tints are cosmetic: if the donor assets can't be downloaded or parsed, still render the item untinted
+        const donor = await getDonor();
+        if(!donor) return models;
         const name = id.replace(/^minecraft:/, '');
-        const tints = (await parseItemDefinition(donor, this.TINT_DONOR_RENAMES[name] ?? name, options).catch(() => [])).find(model => model.tints)?.tints;
+        const tints = await parseItemDefinition(donor, this.TINT_DONOR_RENAMES[name] ?? name, options)
+            .then(donorModels => donorModels.find(model => model.tints)?.tints)
+            .catch(err => logger.debug({ err: err?.message }, `Could not borrow the tint of ${id}`));
         return tints ? [{ ...models[0], tints }] : models;
     }
 
@@ -248,12 +255,20 @@ export default class ItemRenderer {
             const cellOf = new Array(specs.length).fill(null);
             let rendered = 0;
 
+            // One donor download attempt per batch, shared by every item (failure included), so a stalled
+            // download can't cost each item its own timeout. A later batch tries again.
+            let donorPromise = null;
+            const getDonor = () => donorPromise ??= this.getPreparedAssets(this.TINT_DONOR_VERSION).catch(err => {
+                logger.debug({ err: err?.message }, `Could not load the ${this.TINT_DONOR_VERSION} tint assets, rendering untinted`);
+                return null;
+            });
+
             // Resolve + place every item's mesh into the shared scene before doing any actual rendering.
             for(let i = 0; i < specs.length; i++) {
                 try {
                     // Find which model file(s) this item/version combination resolves to (see
                     // resolveItemModels) — an item can be made of more than one model (e.g. layered).
-                    const models = await this.resolveItemModels(assets, specs[i], version);
+                    const models = await this.resolveItemModels(assets, specs[i], version, getDonor);
                     if(!models.length) continue;
 
                     // This item's position in the grid, in (column, row) cell-index form.
