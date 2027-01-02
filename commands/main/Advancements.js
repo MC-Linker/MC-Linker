@@ -10,6 +10,7 @@ import Canvas from 'skia-canvas';
 import allAdvancements from '../../resources/data/advancements.json' with { type: 'json' };
 import Command from '../../structures/Command.js';
 import Pagination from '../../structures/helpers/Pagination.js';
+import PlayerSkinRenderer from '../../structures/render/PlayerSkinRenderer.js';
 import ItemRenderer from '../../structures/render/ItemRenderer.js';
 import MinecraftAssetsManager from '../../structures/render/MinecraftAssetsManager.js';
 
@@ -175,7 +176,7 @@ export default class Advancements extends Command {
             files: [advancementsAttach],
         });
 
-        const paginationPages = await this.getAdvancementPages(advancementDataList, user.username, advancementsEmbed, advancementsAttach, mcData);
+        const paginationPages = await this.getAdvancementPages(advancementDataList, user, advancementsEmbed, advancementsAttach, mcData);
         const pagination = new Pagination(client, interaction, paginationPages, {
             showStartPageOnce: true,
             timeout: 60000 * 5, // 5 minutes
@@ -203,14 +204,15 @@ export default class Advancements extends Command {
     /**
      * Builds the detail pages shown behind the rendered advancement tree.
      * @param {Object[]} advancementDataList - The advancements drawn in the tree.
-     * @param {string} username - The player's username.
+     * @param {{ username: string, uuid: ?string }} user - The player.
      * @param {Discord.EmbedBuilder} advancementsEmbed - The summary embed shown on every page.
      * @param {Discord.AttachmentBuilder} advancementsAttach - The rendered advancement tree image.
      * @param {import('minecraft-data').IndexedData} mcData - Minecraft data for the server version.
      * @returns {Promise<Object>} Pagination pages keyed by button custom id.
      * @throws {Error} If a page component or player avatar cannot be built.
      */
-    async getAdvancementPages(advancementDataList, username, advancementsEmbed, advancementsAttach, mcData) {
+    async getAdvancementPages(advancementDataList, user, advancementsEmbed, advancementsAttach, mcData) {
+        const { username } = user;
         const paginationPages = {};
 
         for(const advancement of advancementDataList) {
@@ -224,7 +226,7 @@ export default class Advancements extends Command {
                 advancement_icon: mcData.itemsByName[advancement.icon]?.displayName ?? utils.toTitleCase(advancement.icon, true),
                 advancement_obtained: advancement.obtained ? keys.commands.advancements.acquired : keys.commands.advancements.not_acquired,
                 username,
-                user_icon: await utils.getMinecraftAvatarURL(username),
+                user_icon: await PlayerSkinRenderer.getAvatarURL(username, user.uuid),
             };
 
             const advancementEmbed = getEmbed(keys.commands.advancements.success.details, allPlaceholders);

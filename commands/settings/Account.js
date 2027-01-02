@@ -13,6 +13,7 @@ import {
     ph,
 } from '../../utilities/messages.js';
 import Pagination from '../../structures/helpers/Pagination.js';
+import PlayerSkinRenderer from '../../structures/render/PlayerSkinRenderer.js';
 import DefaultButton from '../../structures/helpers/DefaultButton.js';
 
 export default class Account extends AutocompleteCommand {
@@ -321,6 +322,8 @@ export default class Account extends AutocompleteCommand {
         const actionButtonIds = new Set();
         const manageButtons = keys.commands.account.success.manage.buttons;
 
+        // Look the avatars up in parallel, so slow lookups don't add up before the first page shows.
+        const avatarUrls = await Promise.all(links.map(link => PlayerSkinRenderer.getAvatarURL(link.username, link.uuid)));
         for(let i = 0; i < links.length; i++) {
             const link = links[i];
             const { badge, scopeLabel } = this._formatLinkLabel(link, client);
@@ -346,7 +349,7 @@ export default class Account extends AutocompleteCommand {
                 actionButtons.push(useHereBtn);
             }
 
-            const avatarUrl = await utils.getCachedAvatarURL(link.username);
+            const avatarUrl = avatarUrls[i];
             const pageOptions = getReplyOptions(keys.commands.account.success.manage.row, ph.std(interaction), {
                 username: link.username,
                 avatar_url: avatarUrl,

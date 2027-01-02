@@ -17,6 +17,13 @@ export default class UpdateStatsChannel extends WSEvent {
     static _pendingRetries = new Map();
 
     /**
+     * The tail of each server's update chain by server Id.
+     * Updates for one server run one after another, so a later player count can't be overwritten by an earlier one.
+     * @type {Map<string, Promise<void>>}
+     */
+    static _chains = new Map();
+
+    /**
      * @typedef {Object} UpdateStatsChannelRequest
      * @property {'online'|'offline'|'members'} event
      * @property {number} [members] - Required if event is 'members'
@@ -106,13 +113,41 @@ export default class UpdateStatsChannel extends WSEvent {
     }
 
     /**
+     * Runs a task after every update already queued for the server has finished.
+     * @param {string} serverId - The server Id.
+     * @param {() => Promise<void>} task - The update to run.
+     * @returns {Promise<void>} - Settles when the task has finished.
+     */
+    static enqueue(serverId, task) {
+        const previous = UpdateStatsChannel._chains.get(serverId) ?? Promise.resolve();
+        const current = previous.then(task);
+        // The chain only orders updates, so a failed update must not block or fail the next one
+        const tail = current.catch(() => {});
+        UpdateStatsChannel._chains.set(serverId, tail);
+        void tail.then(() => {
+            if(UpdateStatsChannel._chains.get(serverId) === tail) UpdateStatsChannel._chains.delete(serverId);
+        });
+        return current;
+    }
+
+    /**
      * Syncs all stat channels for a server to reflect the current state.
      * Used on reconnect (isOnline=true) and unexpected disconnect (isOnline=false).
      * @param {ServerConnection} server - The server connection.
      * @param {MCLinker} client - The MCLinker client.
      * @param {boolean} isOnline - Whether the server should be considered online.
      */
-    static async syncAllStatChannels(server, client, isOnline) {
+    static syncAllStatChannels(server, client, isOnline) {
+        return UpdateStatsChannel.enqueue(server.id, () => UpdateStatsChannel._syncAllStatChannels(server, client, isOnline));
+    }
+
+    /**
+     * Runs {@link syncAllStatChannels} once earlier updates for the server have finished.
+     * @param {ServerConnection} server - The server connection.
+     * @param {MCLinker} client - The MCLinker client.
+     * @param {boolean} isOnline - Whether the server should be considered online.
+     */
+    static async _syncAllStatChannels(server, client, isOnline) {
         for(const channel of server.statChannels) {
             // If there's already a pending retry for this channel, skip it.
             // The retry will fetch fresh data when it fires.
@@ -205,7 +240,18 @@ export default class UpdateStatsChannel extends WSEvent {
      * @param client
      * @param logger
      */
-    async run(data, server, client, logger) {
+    run(data, server, client, logger) {
+        return UpdateStatsChannel.enqueue(server.id, () => this._update(data, server, client, logger));
+    }
+
+    /**
+     * Applies an update once earlier updates for the server have finished.
+     * @param {UpdateStatsChannelRequest} data - The request data.
+     * @param {ServerConnection} server - The server connection.
+     * @param {MCLinker} client - The MCLinker client.
+     * @param {import('pino').Logger} logger - The logger.
+     */
+    async _update(data, server, client, logger) {
         const { event } = data;
         const isOnline = event !== 'offline';
 
